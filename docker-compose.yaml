@@ -1,0 +1,157 @@
+version: "3.8"
+
+x-hadoop: &hadoop
+  image: apache/hadoop:3.4.3
+  env_file: [./.env]
+  networks: [bigdata]
+  restart: unless-stopped
+  environment:
+    CORE-SITE.XML_fs.defaultFS: hdfs://namenode:9000
+    HDFS-SITE.XML_dfs.replication: "3"
+    HDFS-SITE.XML_dfs.namenode.rpc-address: namenode:9000
+    HDFS-SITE.XML_dfs.namenode.http-address: 0.0.0.0:9870
+    HDFS-SITE.XML_dfs.namenode.name.dir: file:///opt/hadoop/data/name
+    HDFS-SITE.XML_dfs.datanode.data.dir: file:///opt/hadoop/data/data
+
+x-spark: &spark
+  image: apache/spark:3.5.10-scala2.12-java17-python3-ubuntu
+  env_file: [./.env]
+  networks: [bigdata]
+  restart: unless-stopped
+  volumes:
+    - ./scripts:/opt/scripts:ro
+    - spark_derby:/opt/spark/derby
+    - warehouse:/opt/spark/warehouse
+  environment:
+    HOME: /tmp
+
+services:
+  init-permissions:
+    image: busybox:latest
+    command: >
+      sh -c "
+      chown -R 1000:1000 /hd/nn /hd/dn1 /hd/dn2 /hd/dn3 &&
+      chown -R 185:185 /sp/derby /sp/warehouse"
+    volumes:
+      - namenode_data:/hd/nn
+      - datanode1_data:/hd/dn1
+      - datanode2_data:/hd/dn2
+      - datanode3_data:/hd/dn3
+      - spark_derby:/sp/derby
+      - warehouse:/sp/warehouse
+
+  namenode:
+    <<: *hadoop
+    container_name: namenode
+    hostname: namenode
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+    command: >
+      bash -c "
+      if [ ! -d /opt/hadoop/data/name/current ]; then
+        hdfs namenode -format -force -nonInteractive;
+      fi &&
+      hdfs namenode"
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    volumes:
+      - namenode_data:/opt/hadoop/data/name
+      - ./data:/data
+      - ./scripts:/opt/scripts:ro
+
+  datanode1:
+    <<: *hadoop
+    container_name: datanode1
+    hostname: datanode1
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+      namenode:
+        condition: service_started
+    command: ["hdfs", "datanode"]
+    volumes:
+      - datanode1_data:/opt/hadoop/data/data
+
+  datanode2:
+    <<: *hadoop
+    container_name: datanode2
+    hostname: datanode2
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+      namenode:
+        condition: service_started
+    command: ["hdfs", "datanode"]
+    volumes:
+      - datanode2_data:/opt/hadoop/data/data
+
+  datanode3:
+    <<: *hadoop
+    container_name: datanode3
+    hostname: datanode3
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+      namenode:
+        condition: service_started
+    command: ["hdfs", "datanode"]
+    volumes:
+      - datanode3_data:/opt/hadoop/data/data
+
+  spark-master:
+    <<: *spark
+    container_name: spark-master
+    hostname: spark-master
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+      namenode:
+        condition: service_started
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+      --host spark-master --port 7077 --webui-port 8080
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+      - "4040:4040"
+
+  spark-worker-1:
+    <<: *spark
+    container_name: spark-worker-1
+    hostname: spark-worker-1
+    depends_on: [spark-master]
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    environment:
+      HOME: /tmp
+      SPARK_WORKER_MEMORY: 2G
+      SPARK_WORKER_CORES: 2
+
+  spark-worker-2:
+    <<: *spark
+    container_name: spark-worker-2
+    hostname: spark-worker-2
+    depends_on: [spark-master]
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    environment:
+      HOME: /tmp
+      SPARK_WORKER_MEMORY: 2G
+      SPARK_WORKER_CORES: 2
+
+volumes:
+  spark_derby:
+  warehouse:
+  namenode_data:
+  datanode1_data:
+  datanode2_data:
+  datanode3_data:
+
+networks:
+  bigdata:
+    driver: bridge
+
